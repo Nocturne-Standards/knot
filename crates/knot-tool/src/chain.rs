@@ -306,16 +306,9 @@ pub fn submit_call_to(which: Contract, fn_name: &str, args_bytes: &[u8]) -> Resu
         );
     }
 
+    let wallet = WalletOpts::from_env()?;
     let output = Command::new("rusk-wallet")
-        .arg("--network")
-        .arg("testnet")
-        .arg("contract-call")
-        .arg("--contract-id")
-        .arg(&id)
-        .arg("--fn-name")
-        .arg(fn_name)
-        .arg("--fn-args")
-        .arg(&args_hex)
+        .args(contract_call_args(&id, fn_name, &args_hex, &wallet))
         .output()
         .context(
             "failed to spawn rusk-wallet — install the rusk-wallet CLI and ensure it is on PATH; set RUSK_WALLET_PWD to the keystore password for testnet chain writes",
@@ -328,6 +321,74 @@ pub fn submit_call_to(which: Contract, fn_name: &str, args_bytes: &[u8]) -> Resu
         bail!("rusk-wallet contract-call failed:\n{combined}");
     }
     Ok(WriteResult { stdout: combined })
+}
+
+/// Optional sender and gas for `rusk-wallet contract-call`, from the environment:
+/// `KNOT_RUSK_ADDRESS`, `KNOT_RUSK_GAS_LIMIT`, `KNOT_RUSK_GAS_PRICE`. Unset means
+/// rusk-wallet's own default (profile 0's public account, gas limit 2e9, price 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WalletOpts {
+    pub address: Option<String>,
+    pub gas_limit: Option<u64>,
+    pub gas_price: Option<u64>,
+}
+
+impl WalletOpts {
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let text = |key: &str| {
+            get(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let number = |key: &str| -> Result<Option<u64>> {
+            text(key)
+                .map(|v| {
+                    v.parse::<u64>()
+                        .with_context(|| format!("{key} must be a whole number"))
+                })
+                .transpose()
+        };
+        Ok(Self {
+            address: text("KNOT_RUSK_ADDRESS"),
+            gas_limit: number("KNOT_RUSK_GAS_LIMIT")?,
+            gas_price: number("KNOT_RUSK_GAS_PRICE")?,
+        })
+    }
+}
+
+/// argv for `rusk-wallet`, with `--address` / `--gas-limit` / `--gas-price` only when set.
+pub fn contract_call_args(
+    id: &str,
+    fn_name: &str,
+    args_hex: &str,
+    wallet: &WalletOpts,
+) -> Vec<String> {
+    let mut args: Vec<String> = ["--network", "testnet", "contract-call"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if let Some(address) = &wallet.address {
+        args.extend(["--address".to_string(), address.clone()]);
+    }
+    args.extend([
+        "--contract-id".to_string(),
+        id.to_string(),
+        "--fn-name".to_string(),
+        fn_name.to_string(),
+        "--fn-args".to_string(),
+        args_hex.to_string(),
+    ]);
+    if let Some(limit) = wallet.gas_limit {
+        args.extend(["--gas-limit".to_string(), limit.to_string()]);
+    }
+    if let Some(price) = wallet.gas_price {
+        args.extend(["--gas-price".to_string(), price.to_string()]);
+    }
+    args
 }
 
 /// Broadcast against `knot-registry`.
@@ -403,6 +464,40 @@ mod tests {
             tx_status_label(WriteOutcome::Panic, "Panic: nope"),
             "failed"
         );
+    }
+
+    #[test]
+    fn wallet_opts_unset_keep_rusk_wallet_defaults() {
+        let opts = WalletOpts::from_lookup(|_| None).unwrap();
+        assert_eq!(opts, WalletOpts::default());
+        let args = contract_call_args("ab", "f", "00", &opts);
+        assert_eq!(
+            args.join(" "),
+            "--network testnet contract-call --contract-id ab --fn-name f --fn-args 00"
+        );
+    }
+
+    #[test]
+    fn wallet_opts_from_env_add_address_and_gas() {
+        let opts = WalletOpts::from_lookup(|key| match key {
+            "KNOT_RUSK_ADDRESS" => Some("zoMd".into()),
+            "KNOT_RUSK_GAS_LIMIT" => Some("500000000".into()),
+            "KNOT_RUSK_GAS_PRICE" => Some(" 2000 ".into()),
+            _ => None,
+        })
+        .unwrap();
+        let args = contract_call_args("ab", "f", "00", &opts);
+        assert_eq!(
+            args.join(" "),
+            "--network testnet contract-call --address zoMd --contract-id ab --fn-name f --fn-args 00 --gas-limit 500000000 --gas-price 2000"
+        );
+    }
+
+    #[test]
+    fn wallet_opts_refuse_a_bad_number() {
+        let err =
+            WalletOpts::from_lookup(|key| (key == "KNOT_RUSK_GAS_PRICE").then(|| "lots".into()));
+        assert!(err.is_err());
     }
 
     #[test]
