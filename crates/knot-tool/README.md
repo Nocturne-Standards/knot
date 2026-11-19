@@ -50,6 +50,12 @@ only unlocks + summarizes — it does not wipe identities.
 | `RUSK_WALLET_PWD` | Gas-paying `rusk-wallet` unlock (chain writes) |
 | `KNOT_PWD` + `KNOT_ALLOW_ENV_PWD=1` | Local identity keystore; refuse env pwd without the latch |
 | `KNOT_COLLECTOR_*` | Optional HTTP Basic Auth client → shared relay |
+| `KNOT_RUSK_ADDRESS`, `KNOT_RUSK_GAS_LIMIT`, `KNOT_RUSK_GAS_PRICE` | Optional sender account and gas for chain writes; each adds `--address`, `--gas-limit`, `--gas-price` to `rusk-wallet contract-call` |
+| `KNOT_STORE` | Identity store path (same as `--store`) |
+| `KNOT_REGISTRY_ID`, `KNOT_PROPOSALS_ID` | Contract ids (see Contract ids below) |
+| `KNOT_CHAIN_ID` | Overrides the digest chain id |
+| `KNOT_ALLOW_CHANGE_ACCOUNT_NONCE=1` | Latch required for `change-account --nonce` |
+| `DEMO_MODE=mock\|testnet` | Required by `serve` |
 
 **Share the collector with co-signers:** give them the three `KNOT_COLLECTOR_*`
 values (out of band). They run the same Quick start on their laptop — keys never
@@ -83,9 +89,13 @@ data-driver round-trip every other deploy/wire script in this repo uses for
 submission goes two ways:
 
 - **Writes** (`create_account`, `verify_quorum`, `verify_quorum_aggregate`,
-  `change_account`): shell out to the `rusk-wallet` CLI binary, real
-  testnet transaction, costs gas, needs
-  `RUSK_WALLET_PWD` set (unlock password for `rusk-wallet` gas-paying writes).
+  `change_account`, `set_timelock`, `execute_pending`, `cancel_pending`, and the
+  proposals calls `create`, `approve`, `finalize`, `execute`, `cancel`): shell
+  out to the `rusk-wallet` CLI binary, real testnet transaction, costs gas,
+  needs `RUSK_WALLET_PWD` set (unlock password for `rusk-wallet` gas-paying
+  writes). Optional `KNOT_RUSK_ADDRESS`, `KNOT_RUSK_GAS_LIMIT` and
+  `KNOT_RUSK_GAS_PRICE` add `--address`, `--gas-limit` and `--gas-price` to that
+  call; unset, the call is unchanged.
 - **Reads** (`account`, `account_meta`, `member_key_bytes`, `next_account_id`,
   …): a direct RUES HTTP call (`POST /on/contracts:<id>/<fn>`) — free, no
   gas, no wallet. Request and response bodies are **raw rkyv bytes** with
@@ -188,12 +198,8 @@ developers can exercise multisig flows; do not treat it as a hardened wallet.
   (prompts for a new password twice, refuses on mismatch), optionally with
   a first identity; against an existing store it's an idempotent
   unlock-check + summary (never overwrites, never silently adds an
-  identity a rerun's `--name` implies). `knot-tool init` / `serve`
-  wraps it end to end from repo root: builds the release binary, warns if
-  `rusk-wallet` isn't on `PATH` or `RUSK_WALLET_PWD` is unset, pings a
-  `knot-collector`'s `/v1/health` if `KNOT_COLLECTOR_URL` is set,
-  runs `init`, then prints the `serve` command (or starts it with
-  `--serve`).
+  identity a rerun's `--name` implies). There is no `--serve` flag and no
+  first-run wrapper script: run `init`, then `serve`, as two commands.
 - **Collector client (2026-07-23)** — `blob push|pull` and `blob sign
   --collector <url> --id <id>` talk to `knot-collector` over plain HTTP
   (no `knot-collector` Cargo dependency — see `src/collector_client.rs`
@@ -298,12 +304,9 @@ cargo run -p knot-tool -- init [--name alice]
 cargo run -p knot-tool -- serve [--store path] [--bind 127.0.0.1:8877]
 ```
 
-Builds the release binary, warns about a missing `rusk-wallet` /
-`RUSK_WALLET_PWD` (needed for chain-writing commands, not `init` itself),
-optionally checks a `knot-collector`'s health (`KNOT_COLLECTOR_URL`),
-then runs `init` and prints (or, with `--serve`, starts) the `serve`
-command. Safe to re-run — `init` against an existing store is just an
-unlock-check + summary.
+`rusk-wallet` and `RUSK_WALLET_PWD` are needed for chain-writing commands,
+not for `init` itself. Safe to re-run — `init` against an existing store is
+just an unlock-check + summary.
 
 ### CLI
 
@@ -468,8 +471,8 @@ Advanced panels live in the **developer drawer** (not the default path):
 and first identity create), Aggregate verify, Rotate, Unsafe UTF-8,
 **Party finder** (signs a local identity's *public* key up to the
 collector roster via `/api/party`; multi-select prefills Form council;
-roster is discovery only), and PM resolve. Aggregate / Rotate / Unsafe /
-Party / PM resolve return 501 in mock (Setup does not).
+roster is discovery only). Aggregate / Rotate / Unsafe / Party return 501
+in mock (Setup does not). PM resolve was removed (see above).
 
 *(Historical: the Lab used to be ten chapter tabs with Setup as the
 default landing tab and Party finder as “chapter 8”; that tab strip is
