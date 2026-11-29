@@ -51,6 +51,8 @@ only unlocks + summarizes — it does not wipe identities.
 | `KNOT_PWD` + `KNOT_ALLOW_ENV_PWD=1` | Local identity keystore; refuse env pwd without the latch |
 | `KNOT_COLLECTOR_*` | Optional HTTP Basic Auth client → shared relay |
 | `KNOT_RUSK_ADDRESS`, `KNOT_RUSK_GAS_LIMIT`, `KNOT_RUSK_GAS_PRICE` | Optional sender account and gas for chain writes; each adds `--address`, `--gas-limit`, `--gas-price` to `rusk-wallet contract-call` |
+| `KNOT_RUSK_WALLET_DIR` | `rusk-wallet` data directory; adds `--wallet-dir` (flag `--wallet-dir`) |
+| `KNOT_NODE_URL` | Node for reads, and `--state` / `--prover` for writes (flag `--node-url`); see Node and wallet settings |
 | `KNOT_STORE` | Identity store path (same as `--store`) |
 | `KNOT_REGISTRY_ID`, `KNOT_PROPOSALS_ID` | Contract ids (see Contract ids below) |
 | `KNOT_CHAIN_ID` | Overrides the digest chain id |
@@ -397,6 +399,24 @@ plus any `Panic: ...` line (governance counters). Quorum submit also runs a
 free-read diagnose/check follow-up and warns when it looks untrusted.
 `--store <path>` (global flag) or `KNOT_STORE` overrides the default keystore
 location (platform data dir; legacy `~/.knot/identities.dat` read fallback).
+
+### Node and wallet settings
+
+Defaults are unchanged. Each flag is global and beats its environment variable.
+
+| Setting | Flag | Environment | Effect |
+|---|---|---|---|
+| Node | `--node-url URL` | `KNOT_NODE_URL` | Reads (RUES, GraphQL) go to this node; writes get `--state URL --prover URL`. `https://`, or `http://` on loopback only. A warning is printed (or put in `notes`). Default: the node in the vendored testnet data |
+| Wallet directory | `--wallet-dir PATH` | `KNOT_RUSK_WALLET_DIR` | `rusk-wallet --wallet-dir PATH` |
+| Wallet profile (sender address) | `--wallet-address ADDR` | `KNOT_RUSK_ADDRESS` | `contract-call --address ADDR` |
+| Gas | `--gas-limit N`, `--gas-price N` | `KNOT_RUSK_GAS_LIMIT`, `KNOT_RUSK_GAS_PRICE` | `contract-call --gas-limit/--gas-price` |
+| Contract ids | none | `KNOT_REGISTRY_ID`, `KNOT_PROPOSALS_ID` | 64 hex chars each; a command that needs one names the missing variable (exit 1) |
+
+The network itself stays `testnet`: `rusk-wallet` is always called with
+`--network testnet`, and the chain id and DuskEVM chain id come from the testnet
+data (`KNOT_CHAIN_ID` still overrides the digest chain id). `--node-url` points
+at another node of the same testnet, for example a local one; it is not a way to
+reach another network. Wallet passwords are in Password input below.
 
 ### Password input
 
