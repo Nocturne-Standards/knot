@@ -80,6 +80,13 @@ fn read_stdin_line() -> Result<Zeroizing<String>, SecretReadError> {
 
 #[cfg(not(unix))]
 fn read_stdin_line() -> Result<Zeroizing<String>, SecretReadError> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Err(SecretReadError::Other(
+            "stdin is a terminal and the typed password would echo; omit the flag to be prompted"
+                .into(),
+        ));
+    }
     take_line(&mut std::io::stdin().lock())
 }
 
@@ -94,11 +101,23 @@ fn read_fd_line(fd: i32) -> Result<Zeroizing<String>, SecretReadError> {
     if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
         return Err(SecretReadError::Other("the fd is not open".into()));
     }
+    // SAFETY: isatty only inspects the descriptor.
+    if unsafe { libc::isatty(fd) } == 1 {
+        return Err(SecretReadError::Other(
+            "the fd is a terminal and the typed password would echo; omit the flag to be prompted"
+                .into(),
+        ));
+    }
     // The wallet child and the browser opener must not inherit this stream.
     // SAFETY: fcntl on a descriptor we just checked is open.
-    unsafe {
+    let cloexec_ok = unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFD);
-        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+        flags != -1 && libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) != -1
+    };
+    if !cloexec_ok {
+        return Err(SecretReadError::Other(
+            "cannot mark the fd close-on-exec".into(),
+        ));
     }
     read_fd_unchecked(fd)
 }
@@ -140,7 +159,7 @@ fn open_password_file(path: &Path) -> Result<std::fs::File, SecretReadError> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY)
         .open(path)
         .map_err(|e| SecretReadError::Other(e.to_string()))
 }

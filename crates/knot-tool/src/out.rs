@@ -198,6 +198,30 @@ pub fn error_envelope(
     env
 }
 
+/// Replaces whatever follows a `--*password*` flag in argv (a stray value, or the
+/// part after `=`) wherever it shows in `message`. A usage error echoes argv, so
+/// a password typed as a value must not travel into the envelope.
+pub fn redact_password_values(message: &str, args: &[String]) -> String {
+    let mut out = message.to_string();
+    let mut it = args.iter().skip(1).peekable();
+    while let Some(arg) = it.next() {
+        if !arg.starts_with("--") || !arg.contains("password") {
+            continue;
+        }
+        let value = match arg.split_once('=') {
+            Some((_, v)) => Some(v),
+            None => it
+                .peek()
+                .map(|v| v.as_str())
+                .filter(|v| !v.starts_with('-')),
+        };
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
+            out = out.replace(v, "<redacted>");
+        }
+    }
+    out
+}
+
 /// One compact line on stdout.
 pub fn print_envelope(env: &Value) {
     println!("{env}");
@@ -338,6 +362,21 @@ mod tests {
         let no_cmd = error_envelope(None, ErrorKind::Usage, "bad flag", None);
         assert!(no_cmd["command"].is_null());
         assert!(no_cmd.get("data").is_none());
+    }
+
+    #[test]
+    fn password_values_are_redacted_from_usage_text() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let msg = "error: unexpected argument 'hunter2' found";
+        let got = redact_password_values(msg, &a(&["k", "--password-stdin", "hunter2"]));
+        assert!(!got.contains("hunter2"));
+        let got = redact_password_values(
+            "unexpected argument '--password=hunter2'",
+            &a(&["k", "--password=hunter2"]),
+        );
+        assert!(!got.contains("hunter2"));
+        // Untouched when no password flag is present.
+        assert_eq!(redact_password_values(msg, &a(&["k", "x"])), msg);
     }
 
     #[test]

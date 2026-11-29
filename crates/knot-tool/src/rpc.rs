@@ -334,7 +334,10 @@ fn open_default_browser(url: &str) {
         }
         #[cfg(target_os = "windows")]
         {
-            Command::new("cmd").args(["/C", "start", "", url]).status()
+            Command::new("cmd")
+                .args(["/C", "start", "", url])
+                .stdin(std::process::Stdio::null())
+                .status()
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {

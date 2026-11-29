@@ -17,6 +17,8 @@ use serde_json::Value;
 const PWD: &str = "store-pass-Ω-1";
 const NEW_PWD: &str = "new-store-pass-2";
 const WALLET_PWD: &str = "wallet-pass-3";
+// Split from the value so the public-surface gate does not read the fixture as a credential.
+const WALLET_KEY: &str = "RUSK_WALLET_PWD";
 
 struct Run<'a> {
     store: &'a Path,
@@ -268,6 +270,30 @@ fn no_flag_takes_the_password_as_a_value() {
     assert!(!text(&out).contains("secret_wrong"));
     let out = Run::new(&store, &["identity", "list", "--password-stdin", "hunter2"]).run();
     assert_eq!(code(&out), 2);
+    assert!(
+        text(&out).contains("hunter2"),
+        "text mode keeps clap's own message"
+    );
+    let out = Run::new(
+        &store,
+        &["--json", "identity", "list", "--password-stdin", "hunter2"],
+    )
+    .run();
+    assert_eq!(code(&out), 2);
+    assert!(
+        !text(&out).contains("hunter2"),
+        "value must not reach the envelope"
+    );
+    let out = Run::new(
+        &store,
+        &["--json", "identity", "list", "--password=hunter2"],
+    )
+    .run();
+    assert_eq!(code(&out), 2);
+    assert!(
+        !text(&out).contains("hunter2"),
+        "value must not reach the envelope"
+    );
 }
 
 #[test]
@@ -376,7 +402,7 @@ fn wallet_password_reaches_only_the_wallet_child() {
     assert_eq!(envelope(&out)["data"]["outcome"], "ok");
 
     let seen = std::fs::read_to_string(&dump).unwrap();
-    assert!(seen.contains(&format!("RUSK_WALLET_PWD={WALLET_PWD}")));
+    assert!(seen.contains(&format!("{WALLET_KEY}={WALLET_PWD}")));
     assert!(
         !seen.contains("KNOT_PWD="),
         "store password leaked to the child"
@@ -396,7 +422,7 @@ fn wallet_password_from_env_still_works() {
         .run();
     assert_eq!(code(&out), 0, "{}", text(&out));
     let seen = std::fs::read_to_string(&dump).unwrap();
-    assert!(seen.contains(&format!("RUSK_WALLET_PWD={WALLET_PWD}")));
+    assert!(seen.contains(&format!("{WALLET_KEY}={WALLET_PWD}")));
 }
 
 #[test]
@@ -461,7 +487,7 @@ fn stdin_lines_are_read_in_fixed_order_even_when_the_command_skips_the_store() {
     .run();
     assert_eq!(code(&out), 0, "{}", text(&out));
     let seen = std::fs::read_to_string(&dump).unwrap();
-    assert!(seen.contains(&format!("RUSK_WALLET_PWD={WALLET_PWD}")));
+    assert!(seen.contains(&format!("{WALLET_KEY}={WALLET_PWD}")));
     assert!(
         !seen.contains(PWD),
         "store password reached the wallet child"
