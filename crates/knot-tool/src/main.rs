@@ -1120,7 +1120,7 @@ fn main() -> std::process::ExitCode {
             let args: Vec<String> = std::env::args().collect();
             if out::argv_wants_json(&args, env_format.as_deref()) {
                 out::set_json(true);
-                let message = e.render().to_string();
+                let message = out::redact_password_values(&e.render().to_string(), &args);
                 out::print_envelope(&out::error_envelope(
                     None,
                     ErrorKind::Usage,
