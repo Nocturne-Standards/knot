@@ -17,7 +17,7 @@ use bytecheck::CheckBytes;
 use rkyv::validation::validators::DefaultValidator;
 use rkyv::{Archive, Deserialize, Infallible, Serialize};
 
-use knot_tool::network::testnet_node_url;
+use knot_tool::network::node_url;
 use knot_tool::secrets;
 
 /// Accepted by current testnet (1.7.x); mirrors `agent-pay-lp`.
@@ -90,7 +90,7 @@ where
     R::Archived: Deserialize<R, Infallible> + for<'b> CheckBytes<DefaultValidator<'b>>,
 {
     let id = contract_id_hex.trim_start_matches("0x");
-    let url = format!("{}/on/contracts:{id}/{fn_name}", testnet_node_url());
+    let url = format!("{}/on/contracts:{id}/{fn_name}", node_url());
     let client = reqwest::Client::new();
     let resp = client
         .post(&url)
@@ -121,7 +121,7 @@ where
 }
 
 pub async fn chain_height() -> Result<u64> {
-    let url = format!("{}/on/graphql/query", testnet_node_url());
+    let url = format!("{}/on/graphql/query", node_url());
     let client = reqwest::Client::new();
     let resp = client
         .post(&url)
@@ -322,19 +322,41 @@ pub fn submit_call_to(which: Contract, fn_name: &str, args_bytes: &[u8]) -> Resu
     Ok(WriteResult { stdout: combined })
 }
 
-/// Optional sender and gas for `rusk-wallet contract-call`, from the environment:
-/// `KNOT_RUSK_ADDRESS`, `KNOT_RUSK_GAS_LIMIT`, `KNOT_RUSK_GAS_PRICE`. Unset means
-/// rusk-wallet's own default (profile 0's public account, gas limit 2e9, price 1).
+/// Optional wallet settings for `rusk-wallet contract-call`. Each comes from a
+/// flag, else the environment: sender address (profile) `--wallet-address` /
+/// `KNOT_RUSK_ADDRESS`, `--gas-limit` / `KNOT_RUSK_GAS_LIMIT`, `--gas-price` /
+/// `KNOT_RUSK_GAS_PRICE`, wallet directory `--wallet-dir` / `KNOT_RUSK_WALLET_DIR`.
+/// Unset means rusk-wallet's own default (profile 0's public account, gas limit
+/// 2e9, price 1, `$HOME/.dusk/rusk-wallet`). The network stays `testnet`.
+/// `node_url` is set only when the node was overridden, so writes use the node
+/// the reads use.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WalletOpts {
     pub address: Option<String>,
     pub gas_limit: Option<u64>,
     pub gas_price: Option<u64>,
+    pub wallet_dir: Option<String>,
+    pub node_url: Option<String>,
+}
+
+static WALLET_FLAGS: std::sync::OnceLock<WalletOpts> = std::sync::OnceLock::new();
+
+/// Records the wallet flags once at startup; they win over the environment.
+pub fn set_wallet_flags(flags: WalletOpts) {
+    let _ = WALLET_FLAGS.set(flags);
 }
 
 impl WalletOpts {
     pub fn from_env() -> Result<Self> {
-        Self::from_lookup(|key| std::env::var(key).ok())
+        let mut opts = Self::from_lookup(|key| std::env::var(key).ok())?;
+        if let Some(flags) = WALLET_FLAGS.get() {
+            opts.address = flags.address.clone().or(opts.address);
+            opts.gas_limit = flags.gas_limit.or(opts.gas_limit);
+            opts.gas_price = flags.gas_price.or(opts.gas_price);
+            opts.wallet_dir = flags.wallet_dir.clone().or(opts.wallet_dir);
+        }
+        opts.node_url = knot_tool::network::node_url_override().map(str::to_string);
+        Ok(opts)
     }
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
@@ -355,6 +377,8 @@ impl WalletOpts {
             address: text("KNOT_RUSK_ADDRESS"),
             gas_limit: number("KNOT_RUSK_GAS_LIMIT")?,
             gas_price: number("KNOT_RUSK_GAS_PRICE")?,
+            wallet_dir: text("KNOT_RUSK_WALLET_DIR"),
+            node_url: None,
         })
     }
 }
@@ -366,10 +390,22 @@ pub fn contract_call_args(
     args_hex: &str,
     wallet: &WalletOpts,
 ) -> Vec<String> {
-    let mut args: Vec<String> = ["--network", "testnet", "contract-call"]
+    let mut args: Vec<String> = ["--network", "testnet"]
         .iter()
         .map(|s| s.to_string())
         .collect();
+    if let Some(dir) = &wallet.wallet_dir {
+        args.extend(["--wallet-dir".to_string(), dir.clone()]);
+    }
+    if let Some(node) = &wallet.node_url {
+        args.extend([
+            "--state".to_string(),
+            node.clone(),
+            "--prover".to_string(),
+            node.clone(),
+        ]);
+    }
+    args.push("contract-call".to_string());
     if let Some(address) = &wallet.address {
         args.extend(["--address".to_string(), address.clone()]);
     }
@@ -490,6 +526,28 @@ mod tests {
             args.join(" "),
             "--network testnet contract-call --address zoMd --contract-id ab --fn-name f --fn-args 00 --gas-limit 500000000 --gas-price 2000"
         );
+    }
+
+    #[test]
+    fn wallet_dir_and_node_go_before_the_subcommand() {
+        let opts = WalletOpts {
+            wallet_dir: Some("/w".into()),
+            node_url: Some("http://127.0.0.1:8080".into()),
+            ..WalletOpts::default()
+        };
+        let args = contract_call_args("ab", "f", "00", &opts);
+        assert_eq!(
+            args.join(" "),
+            "--network testnet --wallet-dir /w --state http://127.0.0.1:8080 --prover http://127.0.0.1:8080 contract-call --contract-id ab --fn-name f --fn-args 00"
+        );
+    }
+
+    #[test]
+    fn wallet_dir_comes_from_the_environment() {
+        let opts =
+            WalletOpts::from_lookup(|key| (key == "KNOT_RUSK_WALLET_DIR").then(|| " /w ".into()))
+                .unwrap();
+        assert_eq!(opts.wallet_dir.as_deref(), Some("/w"));
     }
 
     #[test]

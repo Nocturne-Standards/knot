@@ -60,6 +60,9 @@ struct Cli {
     #[command(flatten)]
     secrets: SecretFlags,
 
+    #[command(flatten)]
+    chain: ChainFlags,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -122,6 +125,54 @@ impl SecretFlags {
                 self.wallet_password_file.as_deref(),
             )?,
         })
+    }
+}
+
+/// Node and wallet settings. Each flag beats its environment variable; defaults
+/// are unchanged. The network stays testnet.
+#[derive(clap::Args, Default)]
+struct ChainFlags {
+    /// Node base URL for reads and, via --state/--prover, for writes. `https://`
+    /// or `http://` on loopback. Env: `KNOT_NODE_URL`.
+    #[arg(long, global = true, value_name = "URL")]
+    node_url: Option<String>,
+    /// rusk-wallet data directory. Env: `KNOT_RUSK_WALLET_DIR`.
+    #[arg(long, global = true, value_name = "PATH")]
+    wallet_dir: Option<String>,
+    /// rusk-wallet address (profile) that pays gas. Env: `KNOT_RUSK_ADDRESS`.
+    #[arg(long, global = true, value_name = "ADDRESS")]
+    wallet_address: Option<String>,
+    /// Gas limit for chain writes. Env: `KNOT_RUSK_GAS_LIMIT`.
+    #[arg(long, global = true, value_name = "N")]
+    gas_limit: Option<u64>,
+    /// Gas price (LUX) for chain writes. Env: `KNOT_RUSK_GAS_PRICE`.
+    #[arg(long, global = true, value_name = "N")]
+    gas_price: Option<u64>,
+}
+
+impl ChainFlags {
+    fn apply(&self) -> Result<(), CliError> {
+        let node = self.node_url.clone().or_else(|| {
+            std::env::var("KNOT_NODE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+        if let Some(url) = node {
+            knot_tool::network::set_node_url_override(&url)
+                .map_err(|m| CliError::new(ErrorKind::Usage, m))?;
+            out::note_err(format!(
+                "warning: node URL overridden: {}",
+                knot_tool::network::node_url()
+            ));
+        }
+        chain::set_wallet_flags(chain::WalletOpts {
+            address: self.wallet_address.clone(),
+            gas_limit: self.gas_limit,
+            gas_price: self.gas_price,
+            wallet_dir: self.wallet_dir.clone(),
+            node_url: None,
+        });
+        Ok(())
     }
 }
 
@@ -1103,6 +1154,7 @@ fn main() -> std::process::ExitCode {
         .secrets
         .sources()
         .and_then(secrets::load_sources)
+        .and_then(|()| cli.chain.apply())
         .map_err(anyhow::Error::new);
     if let Err(err) = loaded {
         return finish_error(&command, &err);

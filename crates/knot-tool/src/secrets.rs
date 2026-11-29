@@ -499,7 +499,8 @@ mod tests {
 
         let err = Source::Fd(1).read().unwrap_err();
         assert!(err.message.contains("3 or higher"));
-        let err = Source::Fd(fds[0]).read().unwrap_err();
+        // A high number no parallel test is likely to hold; a just-closed fd could be reused.
+        let err = Source::Fd(987).read().unwrap_err();
         assert!(err.message.contains("not open"));
     }
 

@@ -7,6 +7,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [docs/versi
 
 ### Added
 
+- CLI: node and wallet settings by flag or environment, flag first: `--node-url`
+  / `KNOT_NODE_URL` (reads, and `--state` / `--prover` on writes; `https://` or
+  loopback `http://`), `--wallet-dir` / `KNOT_RUSK_WALLET_DIR`, `--wallet-address`,
+  `--gas-limit`, `--gas-price` next to the existing `KNOT_RUSK_*` variables.
+  Defaults are unchanged and the network stays testnet. `KNOT_REGISTRY_ID` and
+  `KNOT_PROPOSALS_ID` are documented with them.
 - CLI: more ways to give a password, never as an argument: `--password-stdin`
   / `--password-fd N` / `--password-file PATH` for the store,
   `--new-password-*` for `init` and `change-password`, `--wallet-password-*` for
