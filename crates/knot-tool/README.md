@@ -311,7 +311,7 @@ just an unlock-check + summary.
 ### CLI
 
 ```bash
-export RUSK_WALLET_PWD=...      # rusk-wallet keystore password (testnet)
+export RUSK_WALLET_PWD=...      # rusk-wallet keystore password (testnet); or --wallet-password-{stdin,fd,file}
 # Scripting only — both required or the tool refuses the env password:
 export KNOT_ALLOW_ENV_PWD=1
 export KNOT_PWD=...    # or omit both to be prompted (init prompts twice on first creation)
@@ -397,6 +397,51 @@ plus any `Panic: ...` line (governance counters). Quorum submit also runs a
 free-read diagnose/check follow-up and warns when it looks untrusted.
 `--store <path>` (global flag) or `KNOT_STORE` overrides the default keystore
 location (platform data dir; legacy `~/.knot/identities.dat` read fallback).
+
+### Password input
+
+Three secrets, each with at most one source. **No flag takes the password as a
+value**, so a password never lands in argv, shell history or `ps`.
+
+| Secret | Flags | Environment | Prompt |
+|---|---|---|---|
+| Identity store | `--password-stdin`, `--password-fd N`, `--password-file PATH` | `KNOT_PWD`, honoured only with `KNOT_ALLOW_ENV_PWD=1` | yes, on a terminal |
+| New store password (`change-password`, and `init` when creating) | `--new-password-stdin`, `--new-password-fd N`, `--new-password-file PATH` | never (`init` alone also takes `KNOT_PWD` as before) | yes, asked twice |
+| `rusk-wallet` keystore | `--wallet-password-stdin`, `--wallet-password-fd N`, `--wallet-password-file PATH` | `RUSK_WALLET_PWD` | no |
+
+- Order: flag, then environment, then prompt. With no source and no terminal the
+  command fails with `secret_missing` (exit 3) instead of waiting.
+- Stdin, fd and file are read one line, byte by byte. One trailing `\n` or
+  `\r\n` is removed, nothing else. An empty line, a line over 4096 bytes and
+  non-UTF-8 are refused.
+- Every secret flag you pass is read at startup, in the order store, new, wallet,
+  even when the command does not need it, so a shared stream always hands out
+  its lines in that order. `--password-stdin` on a terminal is refused (the typed
+  password would echo); omit the flag to be prompted. fds are close-on-exec.
+- Two secrets on stdin: one line each, in the order store, new, wallet. For
+  example `change-password --password-stdin --new-password-stdin` reads the old
+  password, then the new one. Prefer an fd or a file when a program drives this.
+- A password file must be a regular file with mode 0600 or tighter (`chmod 600`),
+  owned by you, or the tool refuses it. FIFOs and devices are refused. The check is skipped on Windows.
+- `--*-fd` takes an already open descriptor of 3 or higher and is **Unix only**.
+  On Windows use stdin or a file.
+- Two sources for one secret is a usage error (exit 2).
+- The environment is latched first thing in `main`, before any thread starts:
+  `KNOT_PWD` and `RUSK_WALLET_PWD` are moved into zeroized memory and removed
+  from the process environment, so no child process inherits them. The wallet
+  password reaches `rusk-wallet` only through that one child's environment.
+  `/proc/<pid>/environ` of the running process still shows the original block;
+  that is an operating-system limit, so prefer stdin, an fd or a file when it
+  matters.
+- Errors name the source ("file /x: mode 644 is too open"), never the value.
+- `KNOT_COLLECTOR_PASSWORD` is unchanged for now (read by the collector client).
+
+```bash
+printf '%s\n' "$PASSWORD" | knot-tool --password-stdin identity list
+knot-tool --password-file ~/.config/knot/store.pw --wallet-password-file ~/.config/knot/wallet.pw \
+  proposal finalize --id 0
+knot-tool --password-fd 3 identity list 3< ~/.config/knot/store.pw
+```
 
 ### Machine-readable output (`--json`)
 

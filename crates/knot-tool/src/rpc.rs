@@ -221,7 +221,7 @@ type ApiResult<T> = Result<T, RpcError>;
 
 struct AppState {
     identities: Mutex<Vec<keystore::Identity>>,
-    password: String,
+    password: zeroize::Zeroizing<String>,
     store_path: PathBuf,
     /// One-shot bootstrap code; consumed on first successful `/?code=…`.
     otp: Mutex<Option<String>>,
@@ -320,11 +320,17 @@ fn open_default_browser(url: &str) {
     let result = {
         #[cfg(target_os = "macos")]
         {
-            Command::new("open").arg(url).status()
+            Command::new("open")
+                .arg(url)
+                .stdin(std::process::Stdio::null())
+                .status()
         }
         #[cfg(target_os = "linux")]
         {
-            Command::new("xdg-open").arg(url).status()
+            Command::new("xdg-open")
+                .arg(url)
+                .stdin(std::process::Stdio::null())
+                .status()
         }
         #[cfg(target_os = "windows")]
         {
@@ -2389,7 +2395,7 @@ mod generic_rpc_smoke {
             names.iter().map(|name| keystore::generate(name)).collect();
         Arc::new(AppState {
             identities: Mutex::new(identities),
-            password: "smoke-test-password".into(),
+            password: "smoke-test-password".to_string().into(),
             store_path: PathBuf::from("/tmp/knot-tool-smoke-identities.dat"),
             otp: Mutex::new(Some(TEST_OTP.into())),
             session_token: TEST_SESSION.into(),
@@ -2832,7 +2838,7 @@ mod generic_rpc_smoke {
             names.iter().map(|name| keystore::generate(name)).collect();
         Arc::new(AppState {
             identities: Mutex::new(identities),
-            password: "smoke-test-password".into(),
+            password: "smoke-test-password".to_string().into(),
             store_path: PathBuf::from("/tmp/knot-tool-smoke-identities.dat"),
             otp: Mutex::new(Some(TEST_OTP.into())),
             session_token: TEST_SESSION.into(),

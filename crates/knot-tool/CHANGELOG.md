@@ -7,6 +7,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [docs/versi
 
 ### Added
 
+- CLI: more ways to give a password, never as an argument: `--password-stdin`
+  / `--password-fd N` / `--password-file PATH` for the store,
+  `--new-password-*` for `init` and `change-password`, `--wallet-password-*` for
+  `rusk-wallet`. One source per secret; files must be mode 0600; fds are Unix
+  only. `KNOT_PWD` with `KNOT_ALLOW_ENV_PWD=1` and the prompts keep working. With
+  no source and no terminal the command exits 3 instead of waiting.
 - CLI: global `--format text|json` (alias `--json`, default from `KNOT_FORMAT`).
   Json mode prints one envelope line `{schema, ok, command, data, notes}` for
   every command, with `data` shapes for reads, previews and write results. See
@@ -39,6 +45,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [docs/versi
 
 ### Changed
 
+- `KNOT_PWD` and `RUSK_WALLET_PWD` are read once at startup, before any thread,
+  and removed from the process environment. The wallet password is passed to
+  `rusk-wallet` on that child only; before, every child inherited it.
 - `serve` needs `DEMO_MODE=mock` or `DEMO_MODE=testnet`; unset or unknown is
   refused.
 - The digest words are called "fingerprint words", not "mnemonic".

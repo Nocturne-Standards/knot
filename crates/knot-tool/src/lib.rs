@@ -15,3 +15,4 @@ pub mod membership;
 pub mod mock_ledger;
 pub mod network;
 pub mod out;
+pub mod secrets;
