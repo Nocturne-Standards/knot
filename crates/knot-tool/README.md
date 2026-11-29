@@ -398,6 +398,58 @@ free-read diagnose/check follow-up and warns when it looks untrusted.
 `--store <path>` (global flag) or `KNOT_STORE` overrides the default keystore
 location (platform data dir; legacy `~/.knot/identities.dat` read fallback).
 
+### Machine-readable output (`--json`)
+
+Every CLI command takes `--format text|json` (global; `--json` is the same as
+`--format json`). `KNOT_FORMAT=json` sets the default; a flag wins. Text is the
+default and unchanged. `serve` is a server: it prints its envelope only when it
+exits.
+
+In json mode stdout is exactly one compact line, an envelope:
+
+```json
+{"schema":1,"ok":true,"command":"proposal.status","data":{"found":true,"id":0,"status":"Open","approvals":[]},"notes":[]}
+{"schema":1,"ok":false,"command":"proposal.approve","error":{"kind":"confirm_required","message":"..."},"data":{"preview":{}},"notes":[]}
+```
+
+- `command` is the dotted command name (`account.next-id`, `quorum-agg.submit`,
+  `sign-digest`). It is `null` when the arguments did not parse.
+- `notes` holds the hints and warnings text mode prints (`hint:`, `warning:`).
+  Human text is not printed in json mode.
+- `data` carries the same facts the text view prints. New fields may be added
+  within `schema:1`; removing or retyping one bumps `schema`.
+- On an error `data` is present when there is a preview or a write log.
+
+`error.kind` and exit codes (the exit code is the same in text mode):
+
+| Exit | `error.kind` | Meaning |
+|---|---|---|
+| 0 | - | ok (a read of something that does not exist is still 0 with `"found":false`) |
+| 1 | `internal`, `not_found` | anything else; `not_found` is a missing identity, account or proposal on a command that needs it |
+| 2 | `usage` | bad arguments (clap's own code), bad `KNOT_FORMAT` |
+| 3 | `secret_missing`, `secret_wrong` | a password is missing or wrong |
+| 4 | `confirm_required` | a signing or sending command ran without `--confirm`; the preview is in `data.preview` |
+| 5 | `node_unreachable` | could not connect to the node (any HTTP connect failure, the collector included, until the collector gets its own code) |
+| 6 | `contract_panic` | the wallet log shows a contract panic; `data` has the log |
+| 7 | `digest_mismatch` | the digest on chain or in a file does not match the recomputed one |
+
+Write commands (`account create`, `proposal finalize`, ...) return
+`{label, outcome:"ok"|"panic"|"unknown", tx_hash, tx_status, panic, log}`.
+`ok` is true only when `outcome` is `ok`; `unknown` means the wallet log showed
+no known result, so check the chain before retrying.
+
+Examples:
+
+```bash
+knot-tool --json identity list
+# data: {"identities":[{"name","kind":"signing"|"pk-only","pk_base58","pk_hex"}]}
+knot-tool --json account query 0
+# data: {"found","account_id","threshold","nonce","timelock_blocks","members_len","pending_execute_at","members":[{"pk_base58","pk_hex"}]}
+knot-tool --json proposal approve --id 0 --signer alice          # exit 4
+# data.preview: {"intent":{chain_id,epoch,committee_id,nonce,target,function,call_args,deadline},"digest","fingerprint":{hex,words,safety_number}}
+knot-tool --json proposal approve --id 0 --signer alice --confirm
+```
+
 ### DuskEVM
 
 Status: testnet only, not audited yet.
