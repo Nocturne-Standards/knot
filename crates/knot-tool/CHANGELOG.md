@@ -7,6 +7,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [docs/versi
 
 ### Added
 
+- CLI: global `--format text|json` (alias `--json`, default from `KNOT_FORMAT`).
+  Json mode prints one envelope line `{schema, ok, command, data, notes}` for
+  every command, with `data` shapes for reads, previews and write results. See
+  the README for the schema.
+- CLI: exit codes by failure kind in both modes: 2 usage, 3 secret, 4 confirm
+  required (a signing or sending command without `--confirm`, preview in
+  `data.preview`), 5 node unreachable, 6 contract panic, 7 digest mismatch, 1
+  anything else. A write whose wallet log shows a contract panic now exits 6
+  instead of 0.
 - CLI: `change-password` re-encrypts the identity store under a new password.
   The current password comes from the prompt or `KNOT_PWD` with
   `KNOT_ALLOW_ENV_PWD=1`; the new one is always prompted for, twice.

@@ -41,9 +41,10 @@ pub fn resolve_proposal_nonce(cli_nonce: Option<u64>) -> u64 {
 
 fn gate_error_to_anyhow(err: GateError) -> anyhow::Error {
     match err {
-        GateError::DigestMismatch => {
-            anyhow::anyhow!("REFUSING: signed_digest does not match recomputed §4a digest")
-        }
+        GateError::DigestMismatch => anyhow::Error::new(crate::out::CliError::new(
+            crate::out::ErrorKind::DigestMismatch,
+            "REFUSING: signed_digest does not match recomputed §4a digest",
+        )),
         GateError::Encoding(e) => anyhow::anyhow!("REFUSING: {e}"),
     }
 }
@@ -352,34 +353,61 @@ pub fn create_blob(
 pub fn print_canonical_intent(blob: &ProposalBlob) -> Result<[u8; 32]> {
     let digest = gate_blob(blob).map_err(gate_error_to_anyhow)?;
     let i = &blob.intent.intent;
-    println!("=== intent (canonical; do not trust human_summary) ===");
-    println!("  chain_id: {}", i.chain_id);
-    println!("  committee_id: {}", i.committee_id);
-    println!("  nonce: {}", i.nonce);
-    println!("  target: 0x{}", hex::encode(i.target_contract_id));
-    println!("  function: {}", i.function_name);
-    println!("  call_args: 0x{}", hex::encode(&i.call_args));
-    println!("  deadline: {}", i.deadline);
+    crate::say!("=== intent (canonical; do not trust human_summary) ===");
+    crate::say!("  chain_id: {}", i.chain_id);
+    crate::say!("  committee_id: {}", i.committee_id);
+    crate::say!("  nonce: {}", i.nonce);
+    crate::say!("  target: 0x{}", hex::encode(i.target_contract_id));
+    crate::say!("  function: {}", i.function_name);
+    crate::say!("  call_args: 0x{}", hex::encode(&i.call_args));
+    crate::say!("  deadline: {}", i.deadline);
     for note in crate::network::intent_notes(&i.target_contract_id, &i.call_args) {
-        println!("  note: {note}");
+        crate::say!("  note: {note}");
     }
-    println!("  digest: 0x{}", hex::encode(digest));
-    println!("=== out-of-band fingerprint (compare with co-signers) ===");
-    println!("  hex: {}", knot_encoding::digest_hex(&digest));
-    println!(
+    crate::say!("  digest: 0x{}", hex::encode(digest));
+    crate::say!("=== out-of-band fingerprint (compare with co-signers) ===");
+    crate::say!("  hex: {}", knot_encoding::digest_hex(&digest));
+    crate::say!(
         "  fingerprint words (24, digest only, not a seed): {}",
         knot_encoding::digest_mnemonic(&digest)
     );
-    println!(
+    crate::say!(
         "  safety-number: {}",
         knot_encoding::digest_safety_number(&digest)
     );
-    println!("  threshold: {}", blob.threshold);
-    println!("  partials: {}", blob.partials.len());
+    crate::say!("  threshold: {}", blob.threshold);
+    crate::say!("  partials: {}", blob.partials.len());
     if let Some(s) = &blob.intent.human_summary {
-        println!("  human_summary (untrusted): {s}");
+        crate::say!("  human_summary (untrusted): {s}");
     }
     Ok(digest)
+}
+
+/// The same facts `print_canonical_intent` prints, as json. Gates the digest first.
+pub fn canonical_intent_json(blob: &ProposalBlob) -> Result<serde_json::Value> {
+    let digest = gate_blob(blob).map_err(gate_error_to_anyhow)?;
+    let i = &blob.intent.intent;
+    Ok(serde_json::json!({
+        "intent": {
+            "chain_id": i.chain_id,
+            "committee_id": i.committee_id,
+            "nonce": i.nonce,
+            "target": format!("0x{}", hex::encode(i.target_contract_id)),
+            "function": i.function_name,
+            "call_args": format!("0x{}", hex::encode(&i.call_args)),
+            "deadline": i.deadline,
+            "notes": crate::network::intent_notes(&i.target_contract_id, &i.call_args),
+        },
+        "digest": format!("0x{}", hex::encode(digest)),
+        "fingerprint": {
+            "hex": knot_encoding::digest_hex(&digest),
+            "words": knot_encoding::digest_mnemonic(&digest),
+            "safety_number": knot_encoding::digest_safety_number(&digest),
+        },
+        "threshold": blob.threshold,
+        "partials": blob.partials.len(),
+        "human_summary_untrusted": blob.intent.human_summary,
+    }))
 }
 
 /// Add one `sign_multisig` partial after gating. Refuses duplicate signers.
