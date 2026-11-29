@@ -354,6 +354,32 @@ pub fn store_password() -> Result<Option<Zeroizing<String>>, CliError> {
     env_store_password()
 }
 
+/// Like `store_password`, but hands the value over and leaves no copy here, for
+/// the one caller that keeps it for the whole process (`serve`). Without a flag
+/// or env value it returns `Ok(None)`: ask on the terminal.
+pub fn take_store_password() -> Result<Option<Zeroizing<String>>, CliError> {
+    let mut st = STATE.lock().map_err(|_| poisoned())?;
+    if let Some(p) = st.store.take() {
+        return Ok(Some(p));
+    }
+    if st.env_store_refused {
+        drop(st);
+        return env_store_password();
+    }
+    Ok(st.env_store.take())
+}
+
+/// Drops every held secret, which zeroizes it. Call before the process ends.
+pub fn wipe() {
+    if let Ok(mut st) = STATE.lock() {
+        st.store = None;
+        st.new = None;
+        st.wallet = None;
+        st.env_store = None;
+        st.env_wallet = None;
+    }
+}
+
 fn env_store_password() -> Result<Option<Zeroizing<String>>, CliError> {
     let st = STATE.lock().map_err(|_| poisoned())?;
     if st.env_store_refused {
@@ -423,6 +449,9 @@ pub fn no_tty_error(what: &str) -> CliError {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// Tests that touch the global `STATE` run one at a time.
+    static STATE_TESTS: Mutex<()> = Mutex::new(());
 
     fn line(input: &[u8]) -> Result<String, SecretReadError> {
         take_line(&mut Cursor::new(input.to_vec())).map(|z| z.to_string())
@@ -524,7 +553,24 @@ mod tests {
     }
 
     #[test]
+    fn take_leaves_no_copy_and_wipe_clears_the_rest() {
+        let _guard = STATE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut st = STATE.lock().unwrap();
+            st.store = Some(Zeroizing::new("flag-store".into()));
+            st.wallet = Some(Zeroizing::new("flag-wallet".into()));
+        }
+        assert_eq!(&*take_store_password().unwrap().unwrap(), "flag-store");
+        assert!(STATE.lock().unwrap().store.is_none());
+        assert_eq!(&*wallet_password().unwrap(), "flag-wallet");
+        wipe();
+        assert!(STATE.lock().unwrap().wallet.is_none());
+        assert!(wallet_password().is_err());
+    }
+
+    #[test]
     fn env_latch_honours_the_gate_and_never_leaks_the_value_in_errors() {
+        let _guard = STATE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         latch_from(|k| match k {
             STORE_ENV => Some("env-store-secret".into()),
             WALLET_ENV => Some("env-wallet-secret".into()),

@@ -681,6 +681,10 @@ fn store_password() -> Result<zeroize::Zeroizing<String>> {
 
 /// For `serve` (rpc.rs), which keeps the password for the process lifetime.
 fn prompt_password() -> Result<zeroize::Zeroizing<String>> {
+    // Taken, not cloned: `serve` becomes the only holder of the password.
+    if let Some(pwd) = secrets::take_store_password()? {
+        return Ok(pwd);
+    }
     store_password()
 }
 
@@ -1170,7 +1174,9 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(ErrorKind::Internal.exit_code());
         }
     };
-    match runtime.block_on(run(cli)) {
+    let result = runtime.block_on(run(cli));
+    secrets::wipe();
+    match result {
         Ok(data) => {
             if out::is_json() {
                 out::print_envelope(&out::success_envelope(&command, data));
