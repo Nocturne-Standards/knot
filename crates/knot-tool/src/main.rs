@@ -25,6 +25,7 @@ use dusk_bytes::Serializable;
 use dusk_core::abi::ContractId;
 use dusk_core::signatures::bls::PublicKey as BlsPublicKey;
 use knot_tool::out::{self, CliError, ErrorKind};
+use knot_tool::secrets;
 use knot_tool::{blob, bls, collector_client, diagnose, evm, membership, mock_ledger, say};
 use serde_json::{Value, json};
 
@@ -56,8 +57,72 @@ struct Cli {
     #[arg(long, global = true, conflicts_with = "format")]
     json: bool,
 
+    #[command(flatten)]
+    secrets: SecretFlags,
+
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+/// Where each password comes from. No flag takes the password itself, so it
+/// never reaches argv. At most one source per secret. `--*-fd` is Unix only.
+/// Password files must be mode 0600 or tighter.
+#[derive(clap::Args, Default)]
+struct SecretFlags {
+    /// Read the identity store password from one line on stdin.
+    #[arg(long, global = true, conflicts_with_all = ["password_fd", "password_file"])]
+    password_stdin: bool,
+    /// Read the identity store password from one line on this open fd (3 or higher).
+    #[arg(long, global = true, value_name = "N", conflicts_with_all = ["password_stdin", "password_file"])]
+    password_fd: Option<i32>,
+    /// Read the identity store password from the first line of this file (mode 0600).
+    #[arg(long, global = true, value_name = "PATH", conflicts_with_all = ["password_stdin", "password_fd"])]
+    password_file: Option<PathBuf>,
+
+    /// Read the new store password (`init`, `change-password`) from stdin.
+    #[arg(long, global = true, conflicts_with_all = ["new_password_fd", "new_password_file"])]
+    new_password_stdin: bool,
+    /// Read the new store password from this open fd.
+    #[arg(long, global = true, value_name = "N", conflicts_with_all = ["new_password_stdin", "new_password_file"])]
+    new_password_fd: Option<i32>,
+    /// Read the new store password from this file (mode 0600).
+    #[arg(long, global = true, value_name = "PATH", conflicts_with_all = ["new_password_stdin", "new_password_fd"])]
+    new_password_file: Option<PathBuf>,
+
+    /// Read the rusk-wallet keystore password from stdin.
+    #[arg(long, global = true, conflicts_with_all = ["wallet_password_fd", "wallet_password_file"])]
+    wallet_password_stdin: bool,
+    /// Read the rusk-wallet keystore password from this open fd.
+    #[arg(long, global = true, value_name = "N", conflicts_with_all = ["wallet_password_stdin", "wallet_password_file"])]
+    wallet_password_fd: Option<i32>,
+    /// Read the rusk-wallet keystore password from this file (mode 0600).
+    #[arg(long, global = true, value_name = "PATH", conflicts_with_all = ["wallet_password_stdin", "wallet_password_fd"])]
+    wallet_password_file: Option<PathBuf>,
+}
+
+impl SecretFlags {
+    fn sources(&self) -> Result<secrets::Sources, CliError> {
+        Ok(secrets::Sources {
+            store: secrets::source_from_flags(
+                "store",
+                self.password_stdin,
+                self.password_fd,
+                self.password_file.as_deref(),
+            )?,
+            new: secrets::source_from_flags(
+                "new",
+                self.new_password_stdin,
+                self.new_password_fd,
+                self.new_password_file.as_deref(),
+            )?,
+            wallet: secrets::source_from_flags(
+                "wallet",
+                self.wallet_password_stdin,
+                self.wallet_password_fd,
+                self.wallet_password_file.as_deref(),
+            )?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -543,60 +608,61 @@ enum PartyCmd {
     },
 }
 
-fn prompt_password() -> Result<String> {
-    match std::env::var("KNOT_PWD") {
-        Ok(pwd) if !pwd.is_empty() => {
-            if std::env::var("KNOT_ALLOW_ENV_PWD").as_deref() != Ok("1") {
-                bail!(
-                    "KNOT_PWD is set but KNOT_ALLOW_ENV_PWD=1 is required to honor it \
-                     (refusing env password to reduce casual leakage — set both for scripting)"
-                );
-            }
-            Ok(pwd)
-        }
-        _ => rpassword::prompt_password("Identity store password: ").context("reading password"),
+/// Prompting needs a terminal. With none and no source, fail instead of hanging.
+fn require_tty(what: &str) -> Result<()> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Ok(());
     }
+    Err(secrets::no_tty_error(what).into())
 }
 
-/// Like `prompt_password`, but for creating a brand-new store: prompts twice
-/// and refuses a mismatch, so a typo doesn't lock the user out of a store
-/// they just created. Skipped (single env var read, no confirmation
-/// possible) when scripted via `KNOT_PWD` + `KNOT_ALLOW_ENV_PWD=1`.
-fn prompt_new_password() -> Result<String> {
-    match std::env::var("KNOT_PWD") {
-        Ok(pwd) if !pwd.is_empty() => {
-            if std::env::var("KNOT_ALLOW_ENV_PWD").as_deref() != Ok("1") {
-                bail!(
-                    "KNOT_PWD is set but KNOT_ALLOW_ENV_PWD=1 is required to honor it \
-                     (refusing env password to reduce casual leakage — set both for scripting)"
-                );
-            }
-            Ok(pwd)
-        }
-        _ => {
-            let pwd1 = rpassword::prompt_password("New identity store password: ")
-                .context("reading password")?;
-            let pwd2 = rpassword::prompt_password("Confirm password: ")
-                .context("reading password confirmation")?;
-            if pwd1 != pwd2 {
-                bail!("passwords did not match");
-            }
-            Ok(pwd1)
-        }
+/// The store password: flag source, then latched env, then a prompt.
+fn store_password() -> Result<zeroize::Zeroizing<String>> {
+    if let Some(pwd) = secrets::store_password()? {
+        return Ok(pwd);
     }
+    require_tty("identity store")?;
+    let pwd =
+        rpassword::prompt_password("Identity store password: ").context("reading password")?;
+    Ok(zeroize::Zeroizing::new(pwd))
 }
 
-/// Interactive only: a replacement password is never taken from the environment,
-/// so a scripted `KNOT_PWD` cannot silently become the new password.
-fn prompt_replacement_password() -> Result<String> {
-    let pwd1 = rpassword::prompt_password("New identity store password: ")
-        .context("reading new password")?;
-    let pwd2 =
-        rpassword::prompt_password("Confirm new password: ").context("reading confirmation")?;
-    if pwd1 != pwd2 {
+/// For `serve` (rpc.rs), which keeps the password for the process lifetime.
+fn prompt_password() -> Result<zeroize::Zeroizing<String>> {
+    store_password()
+}
+
+fn prompt_twice(first: &str, again: &str) -> Result<zeroize::Zeroizing<String>> {
+    require_tty("new identity store")?;
+    let pwd1 =
+        zeroize::Zeroizing::new(rpassword::prompt_password(first).context("reading password")?);
+    let pwd2 = zeroize::Zeroizing::new(
+        rpassword::prompt_password(again).context("reading password confirmation")?,
+    );
+    if *pwd1 != *pwd2 {
         bail!("passwords did not match");
     }
     Ok(pwd1)
+}
+
+/// Like `store_password`, but for creating a brand-new store: the new-password
+/// flag, then the store-password flag, then `KNOT_PWD` (latched, as `init` has
+/// always allowed), then a prompt asked twice so a typo cannot lock the user out.
+fn prompt_new_password() -> Result<zeroize::Zeroizing<String>> {
+    if let Some(pwd) = secrets::first_store_password()? {
+        return Ok(pwd);
+    }
+    prompt_twice("New identity store password: ", "Confirm password: ")
+}
+
+/// A replacement password: the new-password flag or a prompt asked twice.
+/// Never the environment, so a scripted `KNOT_PWD` cannot silently become it.
+fn prompt_replacement_password() -> Result<zeroize::Zeroizing<String>> {
+    if let Some(pwd) = secrets::new_password()? {
+        return Ok(pwd);
+    }
+    prompt_twice("New identity store password: ", "Confirm new password: ")
 }
 
 fn parse_digest32(text: &str) -> Result<[u8; 32]> {
@@ -726,8 +792,10 @@ fn print_identity_summary(identities: &[keystore::Identity]) {
     }
 }
 
-fn load_store(path: &std::path::Path) -> Result<(Vec<keystore::Identity>, String)> {
-    let password = prompt_password()?;
+fn load_store(
+    path: &std::path::Path,
+) -> Result<(Vec<keystore::Identity>, zeroize::Zeroizing<String>)> {
+    let password = store_password()?;
     let identities = keystore::load(path, &password).map_err(|e| {
         // keystore reports a failed decrypt with these exact phrases.
         let text = format!("{e:#}");
@@ -986,8 +1054,9 @@ fn command_name(cmd: &Cmd) -> String {
     }
 }
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
+fn main() -> std::process::ExitCode {
+    // Before any thread exists: the password variables leave the environment.
+    secrets::latch_env();
     let env_format = std::env::var("KNOT_FORMAT").ok();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -1027,23 +1096,47 @@ async fn main() -> std::process::ExitCode {
     out::set_json(format == out::Format::Json);
     let command = command_name(&cli.cmd);
 
-    match run(cli).await {
+    // Every secret flag is read now, in the order store, new, wallet, before the
+    // runtime opens its own descriptors and before any command runs. A stream
+    // shared by two flags therefore always hands out its lines in that order.
+    let loaded = cli
+        .secrets
+        .sources()
+        .and_then(secrets::load_sources)
+        .map_err(anyhow::Error::new);
+    if let Err(err) = loaded {
+        return finish_error(&command, &err);
+    }
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Error: cannot start the async runtime: {e}");
+            return std::process::ExitCode::from(ErrorKind::Internal.exit_code());
+        }
+    };
+    match runtime.block_on(run(cli)) {
         Ok(data) => {
             if out::is_json() {
                 out::print_envelope(&out::success_envelope(&command, data));
             }
             std::process::ExitCode::SUCCESS
         }
-        Err(err) => {
-            let (kind, message, data) = out::classify(&err);
-            if out::is_json() {
-                out::print_envelope(&out::error_envelope(Some(&command), kind, &message, data));
-            } else {
-                eprintln!("Error: {err:?}");
-            }
-            std::process::ExitCode::from(kind.exit_code())
-        }
+        Err(err) => finish_error(&command, &err),
     }
+}
+
+fn finish_error(command: &str, err: &anyhow::Error) -> std::process::ExitCode {
+    let (kind, message, data) = out::classify(err);
+    if out::is_json() {
+        out::print_envelope(&out::error_envelope(Some(command), kind, &message, data));
+    } else {
+        eprintln!("Error: {err:?}");
+    }
+    std::process::ExitCode::from(kind.exit_code())
 }
 
 async fn run(cli: Cli) -> Result<Value> {
@@ -1091,8 +1184,8 @@ async fn run(cli: Cli) -> Result<Value> {
             if !store_path.exists() {
                 bail!("no identity store at {}", store_path.display());
             }
-            let old_password = zeroize::Zeroizing::new(prompt_password()?);
-            let new_password = zeroize::Zeroizing::new(prompt_replacement_password()?);
+            let old_password = store_password()?;
+            let new_password = prompt_replacement_password()?;
             let count = keystore::change_password(&store_path, &old_password, &new_password)?;
             say!(
                 "re-encrypted {} ({count} identities) under the new password; the .bak copy was rewritten too",

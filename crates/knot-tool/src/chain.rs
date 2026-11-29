@@ -18,6 +18,7 @@ use rkyv::validation::validators::DefaultValidator;
 use rkyv::{Archive, Deserialize, Infallible, Serialize};
 
 use knot_tool::network::testnet_node_url;
+use knot_tool::secrets;
 
 /// Accepted by current testnet (1.7.x); mirrors `agent-pay-lp`.
 const RUSK_VERSION: &str = "1.0.0";
@@ -300,18 +301,16 @@ pub fn submit_call_to(which: Contract, fn_name: &str, args_bytes: &[u8]) -> Resu
     }
     let args_hex = hex::encode(args_bytes);
 
-    if std::env::var("RUSK_WALLET_PWD").is_err() {
-        bail!(
-            "RUSK_WALLET_PWD is not set — set this env var to the rusk-wallet keystore password for gas-paying chain writes on testnet"
-        );
-    }
-
+    let wallet_password = secrets::wallet_password()?;
     let wallet = WalletOpts::from_env()?;
+    // The password is on this one child only: `latch_env` took it out of our
+    // own environment, so nothing else we spawn inherits it.
     let output = Command::new("rusk-wallet")
         .args(contract_call_args(&id, fn_name, &args_hex, &wallet))
+        .env("RUSK_WALLET_PWD", &*wallet_password)
         .output()
         .context(
-            "failed to spawn rusk-wallet — install the rusk-wallet CLI and ensure it is on PATH; set RUSK_WALLET_PWD to the keystore password for testnet chain writes",
+            "failed to spawn rusk-wallet — install the rusk-wallet CLI and ensure it is on PATH",
         )?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
