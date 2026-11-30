@@ -81,9 +81,61 @@ pub fn testnet() -> &'static Network {
         .get_or_init(|| serde_json::from_str(TESTNET_JSON).expect("vendored testnet.json parses"))
 }
 
-/// Testnet node base URL (RUES and GraphQL), without a trailing slash.
+/// Testnet node base URL (RUES and GraphQL) from the vendored network data,
+/// without a trailing slash.
 pub fn testnet_node_url() -> &'static str {
     testnet().urls.node.trim_end_matches('/')
+}
+
+static NODE_OVERRIDE: OnceLock<String> = OnceLock::new();
+
+/// Points reads (and, through `--state` / `--prover`, writes) at another node of
+/// the same testnet: a local node, or a mirror. `https://`, or `http://` on
+/// loopback only. The chain id and everything else still come from the testnet
+/// data. Set once, at startup.
+pub fn set_node_url_override(raw: &str) -> Result<(), String> {
+    let url = validate_node_url(raw)?;
+    NODE_OVERRIDE
+        .set(url)
+        .map_err(|_| "node URL was already set".to_string())
+}
+
+/// The checked, slash-trimmed form of a node URL.
+pub fn validate_node_url(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let parsed = url::Url::parse(raw).map_err(|e| format!("invalid node URL '{raw}': {e}"))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            let loopback = match parsed.host() {
+                Some(url::Host::Domain("localhost")) => true,
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            };
+            if !loopback {
+                return Err(format!(
+                    "refusing node URL '{raw}': HTTP is allowed only on loopback; use https://"
+                ));
+            }
+        }
+        other => {
+            return Err(format!(
+                "refusing node URL scheme '{other}': only https:// or http://loopback are allowed"
+            ));
+        }
+    }
+    Ok(raw.trim_end_matches('/').to_string())
+}
+
+/// The node URL override, if one was set.
+pub fn node_url_override() -> Option<&'static str> {
+    NODE_OVERRIDE.get().map(String::as_str)
+}
+
+/// The node every read goes to: the override, else the testnet data.
+pub fn node_url() -> &'static str {
+    node_url_override().unwrap_or_else(testnet_node_url)
 }
 
 /// Testnet chain id.
@@ -142,6 +194,21 @@ mod tests {
         assert_eq!(testnet_chain_id(), 2);
         assert!(testnet_node_url().starts_with("https://"));
         assert!(!testnet_node_url().ends_with('/'));
+    }
+
+    #[test]
+    fn node_url_override_takes_https_and_loopback_http_only() {
+        assert_eq!(
+            validate_node_url(" https://node.example.org/ ").unwrap(),
+            "https://node.example.org"
+        );
+        assert!(validate_node_url("http://127.0.0.1:8080").is_ok());
+        assert!(validate_node_url("http://localhost:8080").is_ok());
+        assert!(validate_node_url("http://[::1]:8080").is_ok());
+        assert!(validate_node_url("http://node.example.org").is_err());
+        assert!(validate_node_url("http://10.0.0.5").is_err());
+        assert!(validate_node_url("ftp://node.example.org").is_err());
+        assert!(validate_node_url("not a url").is_err());
     }
 
     #[test]

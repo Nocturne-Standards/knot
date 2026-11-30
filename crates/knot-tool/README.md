@@ -50,11 +50,131 @@ Other environment variables:
 
 | Variable | Purpose |
 |---|---|
-| `RUSK_WALLET_PWD` | Unlocks `rusk-wallet` for gas-paying chain writes |
+| `RUSK_WALLET_PWD` | Unlocks `rusk-wallet` for gas-paying chain writes (or use `--wallet-password-{stdin,fd,file}`; see Password input) |
 | `KNOT_PWD` with `KNOT_ALLOW_ENV_PWD=1` | Keystore password for scripting. `KNOT_PWD` alone is refused. |
 | `KNOT_STORE` | Keystore path (same as the global `--store` flag) |
 | `KNOT_COLLECTOR_URL`, `KNOT_COLLECTOR_USER`, `KNOT_COLLECTOR_PASSWORD` | Optional relay for sharing proposals (HTTP Basic Auth). Credentials come only from the environment, so they stay out of shell history. |
+| `KNOT_RUSK_ADDRESS`, `KNOT_RUSK_GAS_LIMIT`, `KNOT_RUSK_GAS_PRICE` | Optional sender account and gas for chain writes; each adds `--address`, `--gas-limit`, `--gas-price` to `rusk-wallet contract-call` |
+| `KNOT_RUSK_WALLET_DIR` | `rusk-wallet` data directory; adds `--wallet-dir` (flag `--wallet-dir`) |
+| `KNOT_NODE_URL` | Node for reads, and `--state` / `--prover` for writes (flag `--node-url`); see Node and wallet settings |
+| `KNOT_FORMAT` | `json` makes every command print one JSON envelope; see Machine-readable output |
+| `KNOT_ALLOW_CHANGE_ACCOUNT_NONCE=1` | Latch required for `change-account --nonce` |
 | `DEMO_MODE` | `mock` or `testnet`. Required by `serve`. |
+
+### Node and wallet settings
+
+Defaults are unchanged. Each flag is global and beats its environment variable.
+
+| Setting | Flag | Environment | Effect |
+|---|---|---|---|
+| Node | `--node-url URL` | `KNOT_NODE_URL` | Reads (RUES, GraphQL) go to this node; writes get `--state URL --prover URL`. `https://`, or `http://` on loopback only. A warning is printed (or put in `notes`). Default: the node in the vendored testnet data |
+| Wallet directory | `--wallet-dir PATH` | `KNOT_RUSK_WALLET_DIR` | `rusk-wallet --wallet-dir PATH` |
+| Wallet profile (sender address) | `--wallet-address ADDR` | `KNOT_RUSK_ADDRESS` | `contract-call --address ADDR` |
+| Gas | `--gas-limit N`, `--gas-price N` | `KNOT_RUSK_GAS_LIMIT`, `KNOT_RUSK_GAS_PRICE` | `contract-call --gas-limit/--gas-price` |
+| Contract ids | none | `KNOT_REGISTRY_ID`, `KNOT_PROPOSALS_ID` | 64 hex chars each; a command that needs one names the missing variable (exit 1) |
+
+The network itself stays `testnet`: `rusk-wallet` is always called with
+`--network testnet`, and the chain id and DuskEVM chain id come from the testnet
+data (`KNOT_CHAIN_ID` still overrides the digest chain id). `--node-url` points
+at another node of the same testnet, for example a local one; it is not a way to
+reach another network. Wallet passwords are in Password input below.
+
+### Password input
+
+Three secrets, each with at most one source. **No flag takes the password as a
+value**, so a password never lands in argv, shell history or `ps`.
+
+| Secret | Flags | Environment | Prompt |
+|---|---|---|---|
+| Identity store | `--password-stdin`, `--password-fd N`, `--password-file PATH` | `KNOT_PWD`, honoured only with `KNOT_ALLOW_ENV_PWD=1` | yes, on a terminal |
+| New store password (`change-password`, and `init` when creating) | `--new-password-stdin`, `--new-password-fd N`, `--new-password-file PATH` | never (`init` alone also takes `KNOT_PWD` as before) | yes, asked twice |
+| `rusk-wallet` keystore | `--wallet-password-stdin`, `--wallet-password-fd N`, `--wallet-password-file PATH` | `RUSK_WALLET_PWD` | no |
+
+- Order: flag, then environment, then prompt. With no source and no terminal the
+  command fails with `secret_missing` (exit 3) instead of waiting.
+- Stdin, fd and file are read one line, byte by byte. One trailing `\n` or
+  `\r\n` is removed, nothing else. An empty line, a line over 4096 bytes and
+  non-UTF-8 are refused.
+- Every secret flag you pass is read at startup, in the order store, new, wallet,
+  even when the command does not need it, so a shared stream always hands out
+  its lines in that order. `--password-stdin` on a terminal is refused (the typed
+  password would echo); omit the flag to be prompted. fds are close-on-exec.
+- Two secrets on stdin: one line each, in the order store, new, wallet. For
+  example `change-password --password-stdin --new-password-stdin` reads the old
+  password, then the new one. Prefer an fd or a file when a program drives this.
+- A password file must be a regular file with mode 0600 or tighter (`chmod 600`),
+  owned by you, or the tool refuses it. FIFOs and devices are refused. The check is skipped on Windows.
+- `--*-fd` takes an already open descriptor of 3 or higher and is **Unix only**.
+  On Windows use stdin or a file.
+- Two sources for one secret is a usage error (exit 2).
+- The environment is latched first thing in `main`, before any thread starts:
+  `KNOT_PWD` and `RUSK_WALLET_PWD` are moved into zeroized memory and removed
+  from the process environment, so no child process inherits them. The wallet
+  password reaches `rusk-wallet` only through that one child's environment.
+  `/proc/<pid>/environ` of the running process still shows the original block;
+  that is an operating-system limit, so prefer stdin, an fd or a file when it
+  matters.
+- Errors name the source ("file /x: mode 644 is too open"), never the value.
+- `KNOT_COLLECTOR_PASSWORD` is unchanged for now (read by the collector client).
+
+```bash
+printf '%s\n' "$PASSWORD" | knot-tool --password-stdin identity list
+knot-tool --password-file ~/.config/knot/store.pw --wallet-password-file ~/.config/knot/wallet.pw \
+  proposal finalize --id 0
+knot-tool --password-fd 3 identity list 3< ~/.config/knot/store.pw
+```
+
+### Machine-readable output (`--json`)
+
+Every CLI command takes `--format text|json` (global; `--json` is the same as
+`--format json`). `KNOT_FORMAT=json` sets the default; a flag wins. Text is the
+default and unchanged. `serve` is a server: it prints its envelope only when it
+exits.
+
+In json mode stdout is exactly one compact line, an envelope:
+
+```json
+{"schema":1,"ok":true,"command":"proposal.status","data":{"found":true,"id":0,"status":"Open","approvals":[]},"notes":[]}
+{"schema":1,"ok":false,"command":"proposal.approve","error":{"kind":"confirm_required","message":"..."},"data":{"preview":{}},"notes":[]}
+```
+
+- `command` is the dotted command name (`account.next-id`, `quorum-agg.submit`,
+  `sign-digest`). It is `null` when the arguments did not parse.
+- `notes` holds the hints and warnings text mode prints (`hint:`, `warning:`).
+  Human text is not printed in json mode.
+- `data` carries the same facts the text view prints. New fields may be added
+  within `schema:1`; removing or retyping one bumps `schema`.
+- On an error `data` is present when there is a preview or a write log.
+
+`error.kind` and exit codes (the exit code is the same in text mode):
+
+| Exit | `error.kind` | Meaning |
+|---|---|---|
+| 0 | - | ok (a read of something that does not exist is still 0 with `"found":false`) |
+| 1 | `internal`, `not_found` | anything else; `not_found` is a missing identity, account or proposal on a command that needs it |
+| 2 | `usage` | bad arguments (clap's own code), bad `KNOT_FORMAT` |
+| 3 | `secret_missing`, `secret_wrong` | a password is missing or wrong |
+| 4 | `confirm_required` | a signing or sending command ran without `--confirm`; the preview is in `data.preview` |
+| 5 | `node_unreachable` | could not connect to the node (any HTTP connect failure, the collector included, until the collector gets its own code) |
+| 6 | `contract_panic` | the wallet log shows a contract panic; `data` has the log |
+| 7 | `digest_mismatch` | the digest on chain or in a file does not match the recomputed one |
+
+Write commands (`account create`, `proposal finalize`, ...) return
+`{label, outcome:"ok"|"panic"|"unknown", tx_hash, tx_status, panic, log}`.
+`ok` is true only when `outcome` is `ok`; `unknown` means the wallet log showed
+no known result, so check the chain before retrying.
+
+Examples:
+
+```bash
+knot-tool --json identity list
+# data: {"identities":[{"name","kind":"signing"|"pk-only","pk_base58","pk_hex"}]}
+knot-tool --json account query 0
+# data: {"found","account_id","threshold","nonce","timelock_blocks","members_len","pending_execute_at","members":[{"pk_base58","pk_hex"}]}
+knot-tool --json proposal approve --id 0 --signer alice          # exit 4
+# data.preview: {"intent":{chain_id,epoch,committee_id,nonce,target,function,call_args,deadline},"digest","fingerprint":{hex,words,safety_number}}
+knot-tool --json proposal approve --id 0 --signer alice --confirm
+```
 
 ## Quick start
 
